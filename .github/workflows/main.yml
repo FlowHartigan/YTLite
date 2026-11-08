@@ -112,8 +112,20 @@ jobs:
           exclude_inputs: bundle_id,display_name,enable_demc,enable_ryd,enable_ytabc,enable_youpip,enable_yq,enable_ytuhd,enable_localization,info_note,tweak_version
 
       - name: Download and validate IPA
+        env:
+          GH_TOKEN: ${{ github.token }}
+          IPA_SOURCE: ${{ inputs.ipa_url }}
         run: |
-          wget "${{ github.event.inputs.ipa_url }}" --no-verbose -O youtube.ipa
+          if [[ "$IPA_SOURCE" == "draft" ]]; then
+            asset_id="$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases" \
+              --jq '.[] | select(.draft and .name == "Build input - YouTube 21.44.4") | .assets[] | select(.name == "YouTube_21.44.4_ios_decrypted.ipa") | .id')"
+            [[ "$asset_id" =~ ^[0-9]+$ ]]
+            gh api -H 'Accept: application/octet-stream' \
+              "repos/$GITHUB_REPOSITORY/releases/assets/$asset_id" > youtube.ipa
+            printf '%s  youtube.ipa\n' 'f2cdf5b0d9dd44c4b6c76f757b59fbafe8949400055dd44aa8dcced94dcd0a94' | shasum -a 256 -c -
+          else
+            wget "$IPA_SOURCE" --no-verbose -O youtube.ipa
+          fi
           file_type=$(file --mime-type -b youtube.ipa)
           if [[ "$file_type" != "application/x-ios-app" && "$file_type" != "application/zip" ]]; then
             echo "::error::Validation failed: The downloaded file is not a valid IPA. Detected type: $file_type."
