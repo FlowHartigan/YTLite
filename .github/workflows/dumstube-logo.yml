@@ -1,0 +1,17 @@
+name: Validate DumsTube logo
+on:
+  push:
+    branches: [feat/dumstube-home-logo]
+    paths: ['tweaks/dumstube/**', '.github/workflows/dumstube-logo.yml', '.github/workflows/main.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - run: cc -std=c11 -Wall -Wextra -Werror tweaks/dumstube/test_logo_match.c -o /tmp/test_logo_match && /tmp/test_logo_match
+      - run: bash tweaks/dumstube/build.sh
