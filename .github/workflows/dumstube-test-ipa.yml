@@ -1,0 +1,17 @@
+name: Build DumsTube test IPA
+on:
+  push:
+    branches: [feat/dumstube-home-logo]
+    paths: ['.github/workflows/dumstube-test-ipa.yml']
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  package:
+    uses: ./.github/workflows/main.yml
+    with:
+      ipa_url: draft
+      tweak_version: '6.0'
+      display_name: YouTube
+      bundle_id: com.dumstube.test
+      enable_dumstube: true
