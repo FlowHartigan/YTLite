@@ -224,8 +224,8 @@ jobs:
       - name: Upload to GitHub Releases
         uses: softprops/action-gh-release@v3
         with:
-          tag_name: ytp-${{ github.run_number }}
-          name: YouTubePlus v${{ inputs.tweak_version }} (${{ github.run_number }})
+          tag_name: ${{ inputs.enable_dumstube && format('dumstube-test-{0}', github.run_id) || format('ytp-{0}', github.run_number) }}
+          name: ${{ inputs.enable_dumstube && format('DumsTube test {0}', github.run_id) || format('YouTubePlus v{0} ({1})', inputs.tweak_version, github.run_number) }}
           files: YouTubePlus_${{ inputs.tweak_version }}.ipa
           fail_on_unmatched_files: true
           draft: true
