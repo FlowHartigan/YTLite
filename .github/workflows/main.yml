@@ -80,6 +80,45 @@ on:
         type: string
         required: false
 
+  workflow_call:
+    inputs:
+      enable_dumstube:
+        type: boolean
+        default: false
+      enable_youpip:
+        type: boolean
+        default: false
+      enable_ytuhd:
+        type: boolean
+        default: false
+      enable_yq:
+        type: boolean
+        default: false
+      enable_ryd:
+        type: boolean
+        default: false
+      enable_ytabc:
+        type: boolean
+        default: false
+      enable_demc:
+        type: boolean
+        default: false
+      enable_localization:
+        type: boolean
+        default: false
+      ipa_url:
+        type: string
+        required: true
+      tweak_version:
+        type: string
+        required: true
+      display_name:
+        type: string
+        required: true
+      bundle_id:
+        type: string
+        required: true
+
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
@@ -122,6 +161,7 @@ jobs:
           path: ${{ github.workspace }}
 
       - name: Hide sensitive inputs
+        if: github.event_name == 'workflow_dispatch'
         uses: levibostian/action-hide-sensitive-inputs@v1
         with:
           exclude_inputs: bundle_id,display_name,enable_dumstube,enable_demc,enable_ryd,enable_ytabc,enable_youpip,enable_yq,enable_ytuhd,enable_localization,info_note,tweak_version
@@ -162,20 +202,46 @@ jobs:
         run: pipx install --force https://github.com/asdfzxcvbn/pyzule-rw/archive/main.zip
 
       - name: Inject tweaks into IPA
+        env:
+          TWEAK_VERSION: ${{ inputs.tweak_version }}
+          APP_NAME: ${{ inputs.display_name }}
+          APP_BUNDLE_ID: ${{ inputs.bundle_id }}
+          DUMSTUBE: ${{ inputs.enable_dumstube }}
         run: |
-          tweaks="ytplus.deb OpenYoutubeSafariExtension.appex"
+          tweaks=(OpenYoutubeSafariExtension.appex)
           for f in *.deb; do
-            [ -f "$f" ] && tweaks="$tweaks $f"
+            [ -f "$f" ] && tweaks+=("$f")
           done
-          if [[ -f DumsTubeLogo.dylib ]]; then tweaks="$tweaks DumsTubeLogo.dylib"; fi
-          cyan -i youtube.ipa -o YouTubePlus_${{ github.event.inputs.tweak_version }}.ipa -uwef $tweaks -n "${{ github.event.inputs.display_name }}" -b ${{ github.event.inputs.bundle_id }}
+          if [[ "$DUMSTUBE" == true ]]; then
+            test -s DumsTubeLogo.dylib
+            tweaks+=(DumsTubeLogo.dylib)
+          fi
+          output="YouTubePlus_${TWEAK_VERSION}.ipa"
+          cyan -i youtube.ipa -o "$output" -uwef "${tweaks[@]}" -n "$APP_NAME" -b "$APP_BUNDLE_ID"
+          if [[ "$DUMSTUBE" == true ]]; then
+            unzip -Z1 "$output" > ipa-files.txt
+            grep -E '^Payload/[^/]+\.app/(Frameworks/)?DumsTubeLogo\.dylib
+      - name: Upload to GitHub Releases
+        uses: softprops/action-gh-release@v3
+        with:
+          tag_name: ytp-${{ github.run_number }}
+          name: YouTubePlus v${{ inputs.tweak_version }} (${{ github.run_number }})
+          files: YouTubePlus_${{ inputs.tweak_version }}.ipa
+          fail_on_unmatched_files: true
+          draft: true
+
+      - name: Output Release URL
+        run: |
+          echo "::notice::Release available at: https://github.com/${{ github.repository }}/releases"
+ ipa-files.txt
+          fi
 
       - name: Upload to GitHub Releases
         uses: softprops/action-gh-release@v3
         with:
           tag_name: ytp-${{ github.run_number }}
-          name: YouTubePlus v${{ github.event.inputs.tweak_version }} (${{ github.run_number }})
-          files: YouTubePlus_${{ github.event.inputs.tweak_version }}.ipa
+          name: YouTubePlus v${{ inputs.tweak_version }} (${{ github.run_number }})
+          files: YouTubePlus_${{ inputs.tweak_version }}.ipa
           draft: true
 
       - name: Output Release URL
