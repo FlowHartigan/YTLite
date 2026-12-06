@@ -1,0 +1,303 @@
+name: Build DumsTube with latest uYouEnhanced source
+on:
+  push:
+    branches: [test/dumstube-uyou-latest]
+    paths: ['.github/workflows/dumstube-uyou-latest.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: Build uYouEnhanced
+    runs-on: macos-26-intel
+    permissions:
+      contents: write
+    env:
+      HOMEBREW_NO_AUTO_UPDATE: 1
+
+    steps:
+      - name: Checkout DumsTube logo
+        uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - name: Checkout verified uYouEnhanced revision
+        uses: actions/checkout@v7
+        with:
+          repository: FlowHartigan/uYouEnhanced
+          path: main
+          ref: a71045a2cc65970df29bd10b4fd14b859c5ae961
+          persist-credentials: false
+          submodules: recursive
+
+      - name: Build DumsTube logo
+        run: |
+          cc -std=c11 -Wall -Wextra -Werror tweaks/dumstube/test_logo_match.c -o "$RUNNER_TEMP/test_logo_match"
+          "$RUNNER_TEMP/test_logo_match"
+          bash tweaks/dumstube/build.sh
+
+      - name: Install Dependencies
+        run: |
+          brew install ldid dpkg make wget unzip jq pipx meson ninja gnu-sed autoconf automake libtool pkgconf pngquant
+
+      - name: Set PATH
+        run: echo "$(brew --prefix make)/libexec/gnubin" >> $GITHUB_PATH
+
+      - name: Setup Theos
+        uses: actions/checkout@v7
+        with:
+          repository: theos/theos
+          ref: master
+          path: theos
+          submodules: recursive
+
+      - name: SDK Caching
+        id: SDK
+        uses: actions/cache@v6
+        with:
+          path: theos/sdks/
+          key: iOS-26.5-SDK
+
+      - name: Download iOS SDK
+        if: steps.SDK.outputs.cache-hit != 'true'
+        run: |
+          git clone --quiet -n --depth=1 --filter=tree:0 https://github.com/aricloverALT/sdks/ sdks
+          cd sdks
+          git sparse-checkout set --no-cone iPhoneOS26.5.sdk
+          git checkout --quiet
+          mv *.sdk $THEOS/sdks
+        env:
+          THEOS: ${{ github.workspace }}/theos
+
+      - name: Setup Theos Jailed
+        uses: actions/checkout@v7
+        with:
+          repository: qnblackcat/theos-jailed
+          ref: master
+          path: theos-jailed
+
+      - name: Install Theos Jailed
+        run: ./theos-jailed/install
+        env:
+          THEOS: ${{ github.workspace }}/theos
+
+      - name: Fix Theos broken pipe issue
+        run: |
+          find $THEOS -name "*.sh" -type f | while read -r SCRIPT; do
+            if grep -q '| head' "$SCRIPT" 2>/dev/null; then
+              sed -i '' 's/| head/2>\/dev\/null | head/g' "$SCRIPT" 2>/dev/null || true
+              echo "Patched: $SCRIPT"
+            fi
+          done
+          find $THEOS -name "*.mk" -type f | while read -r MK; do
+            if grep -q '| head' "$MK" 2>/dev/null; then
+              sed -i '' 's/| head/2>\/dev\/null | head/g' "$MK" 2>/dev/null || true
+              echo "Patched: $MK"
+            fi
+          done
+          echo "Broken pipe fixes applied"
+
+      - name: Install cyan and tbd
+        run: |
+          pipx install https://github.com/asdfzxcvbn/pyzule-rw/archive/740d3716dcd98c20c000f12cdb88f1f0b2a533a4.zip
+          wget --quiet "https://github.com/inoahdev/tbd/releases/download/2.2/tbd-mac" -O /usr/local/bin/tbd
+          chmod +x /usr/local/bin/tbd
+
+      - name: Load the existing integrity-pinned test IPA from its draft
+        id: prepare_youtube
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          asset_id="$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases" \
+            --jq '.[] | select(.draft and .name == "Build input - YouTube 21.44.4") | .assets[] | select(.name == "YouTube_21.44.4_ios_decrypted.ipa") | .id')"
+          [[ "$asset_id" =~ ^[0-9]+$ ]]
+          gh api -H 'Accept: application/octet-stream' \
+            "repos/$GITHUB_REPOSITORY/releases/assets/$asset_id" > main/YouTube.zip
+          printf '%s  main/YouTube.zip\n' 'f2cdf5b0d9dd44c4b6c76f757b59fbafe8949400055dd44aa8dcced94dcd0a94' | shasum -a 256 -c -
+          cd main
+          unzip -q YouTube.zip
+          youtube_version="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' Payload/YouTube.app/Info.plist)"
+          test "$youtube_version" = '21.44.4'
+          echo "YT_VERSION=$youtube_version" >> "$GITHUB_ENV"
+          echo "youtube_version=$youtube_version" >> "$GITHUB_OUTPUT"
+
+      - name: Restore FFmpegKit cache
+        id: ffmpeg_cache
+        uses: actions/cache/restore@v6
+        with:
+          path: main/modules/ffmpeg
+          key: ffmpegkit-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('main/tools/fetch-ffmpegkit.sh') }}
+
+      - name: Build FFmpegKit from source
+        if: ${{ steps.ffmpeg_cache.outputs.cache-hit != 'true' }}
+        run: |
+          cd main
+          bash tools/fetch-ffmpegkit.sh
+
+      - name: Save FFmpegKit cache
+        if: ${{ steps.ffmpeg_cache.outputs.cache-hit != 'true' && hashFiles('main/modules/ffmpeg/**') != '' }}
+        uses: actions/cache/save@v6
+        with:
+          path: main/modules/ffmpeg
+          key: ${{ steps.ffmpeg_cache.outputs.cache-primary-key }}
+
+      - name: Fix compiling & Build Package
+        id: build_package
+        run: |
+          cd main
+          sed -i '' "s/^BUNDLE_ID .*/BUNDLE_ID = com.dumstube.uyou.test/" Makefile || echo "BUNDLE_ID = com.dumstube.uyou.test" >> Makefile
+          sed -i '' "s/^DISPLAY_NAME .*/DISPLAY_NAME = DumsTube Test/" Makefile || echo "DISPLAY_NAME = DumsTube Test" >> Makefile
+          sed -i '' "s/^export TARGET .*/export TARGET = iphone:clang:26.5:15.0/" Makefile || echo "export TARGET = iphone:clang:26.5:15.0" >> Makefile
+          make package THEOS_PACKAGE_SCHEME=rootless IPA=Payload/YouTube.app FINALPACKAGE=1 YTUHD_ENABLED=0 SPONSORBLOCK_ENABLED=0
+          echo "package=$(ls -t packages | head -n1)" >> $GITHUB_OUTPUT
+
+        env:
+          THEOS: ${{ github.workspace }}/theos
+          UYOU_BASE_VERSION: "3.0.4"
+          UYOU_VERSION: 3.0.6
+
+      - name: Clone Open in YouTube (Safari Extension)
+        run: |
+          git clone --quiet -n --depth=1 --filter=tree:0 https://github.com/BillyCurtis/OpenYouTubeSafariExtension.git OpenYouTubeSafariExtension
+          cd OpenYouTubeSafariExtension
+          git sparse-checkout set --no-cone OpenYouTubeSafariExtension.appex
+          git checkout --quiet
+          mv *.appex ..
+
+      - name: Inject Tweaks Into IPA
+        run: |
+          IPA_IN="main/packages/${{ steps.build_package.outputs.package }}"
+          OUTNAME="uYouEnhanced_${{ env.YT_VERSION }}_v3.0.6.ipa"
+          tweaks="DumsTubeLogo.dylib OpenYouTubeSafariExtension.appex"
+          for f in main/packages/*.deb; do
+            [ -f "$f" ] && tweaks="$tweaks $f"
+          done
+          cyan -i "$IPA_IN" -o "$OUTNAME" -uwef $tweaks -n "DumsTube Test" -b com.dumstube.uyou.test
+
+      - name: Strip Unresignable Extensions From Final IPA
+        id: strip_ipa
+        run: |
+          set -euo pipefail
+
+          OUTNAME="uYouEnhanced_${{ env.YT_VERSION }}_v3.0.6.ipa"
+          if [ ! -f "$OUTNAME" ]; then
+            OUTNAME="$(basename "$(find . -maxdepth 3 -name 'uYouEnhanced_*.ipa' -print -quit)")"
+          fi
+          echo "Final IPA: $OUTNAME"
+
+          echo "--- .appex bundles contained in final IPA ---"
+          unzip -Z1 "$OUTNAME" | grep '\.appex/' | sed 's|^\(.*\.appex\)/.*|\1|' | sort -u | tee appex_list.txt || true
+
+          BAD="$(grep -v '/PlugIns/' appex_list.txt || true)"
+          if [ -n "$BAD" ]; then
+            echo "Removing unresignable extensions:"
+            printf '%s\n' "$BAD"
+            printf '%s\n' "$BAD" | while IFS= read -r d; do
+              zip -q -d "$OUTNAME" "${d}/*" || true
+            done
+          else
+            echo "All extensions are under PlugIns/ - OK for SideStore."
+          fi
+          SC_INFO_MATCHES="$(unzip -Z1 "$OUTNAME" | grep '/SC_Info/' || true)"
+          if [ -n "$SC_INFO_MATCHES" ]; then
+            echo "Removing files under SC_Info/ - OK for AltStore.:"
+            printf '%s\n' "$SC_INFO_MATCHES"
+            zip -q -d "$OUTNAME" "Payload/*/SC_Info/*" "Payload/*/SC_Info" || true
+          fi
+          mkdir -p main/packages
+          cp -f "$OUTNAME" "main/packages/$OUTNAME"
+          find main/packages -maxdepth 1 -name "*.ipa" ! -name "$OUTNAME" -delete || true
+          echo "Final SideStore-compatible IPA: main/packages/$OUTNAME"
+          echo "final_ipa=$OUTNAME" >> "$GITHUB_OUTPUT"
+
+      - name: Register Alternate App Icons
+        run: |
+          set -euo pipefail
+          IPA="main/packages/${{ steps.strip_ipa.outputs.final_ipa }}"
+          rm -rf iconwork && mkdir -p iconwork/icons && cd iconwork
+          unzip -q "../$IPA" "Payload/YouTube.app/Info.plist"
+          PLIST="Payload/YouTube.app/Info.plist"
+          RAW_ICON_SRC="../main/Localizations/uYouPlus.bundle/AppIcons"
+          ICON_SRC="$RAW_ICON_SRC"
+          PB=/usr/libexec/PlistBuddy
+          BADICONS=0
+          for f in "$ICON_SRC"/*.png; do
+            SPEC="$(sips -g pixelWidth -g pixelHeight -g hasAlpha "$f" 2>/dev/null | awk '/pixelWidth/{w=$2} /pixelHeight/{h=$2} /hasAlpha/{a=$2} END{print w"x"h" alpha="a}')"
+            case "$SPEC" in
+              "1024x1024 alpha=no"*) ;;
+              *) echo "::warning::$(basename "$f") is $SPEC"; BADICONS=1 ;;
+            esac
+          done
+          if [ "$BADICONS" != 0 ]; then
+            echo "::error::app icons must be 1024x1024 opaque PNGs or iOS rejects them with OSStatus -54"
+            exit 1
+          fi
+          # Create intermediate dicts FIRST (PlistBuddy cannot nest-create).
+          for ROOT in CFBundleIcons "CFBundleIcons~ipad"; do
+            $PB -c "Add :$ROOT dict" "$PLIST" 2>/dev/null || true
+            $PB -c "Add :$ROOT:CFBundleAlternateIcons dict" "$PLIST" 2>/dev/null || true
+          done
+          for f in "$ICON_SRC"/*.png; do
+            NAME="$(basename "$f" .png)"
+            cp -f "$f" "Payload/YouTube.app/$NAME.png"
+            for ROOT in CFBundleIcons "CFBundleIcons~ipad"; do
+              $PB -c "Add :$ROOT:CFBundleAlternateIcons:$NAME dict" "$PLIST" 2>/dev/null || true
+              $PB -c "Add :$ROOT:CFBundleAlternateIcons:$NAME:CFBundleIconFiles array" "$PLIST" 2>/dev/null || true
+              $PB -c "Add :$ROOT:CFBundleAlternateIcons:$NAME:CFBundleIconFiles:0 string $NAME" "$PLIST" 2>/dev/null || true
+              # iOS also resolves alternate icons through CFBundleIconName. This
+              # key shipped in the v21.14.4 build where switching worked; it was
+              # dropped alongside the pngquant pass in v21.20.4, after which
+              # setAlternateIconName began failing with OSStatus -54.
+              $PB -c "Add :$ROOT:CFBundleAlternateIcons:$NAME:CFBundleIconName string $NAME" "$PLIST" 2>/dev/null || true
+            done
+            echo "Registered alternate icon: $NAME"
+          done
+          for ROOT in CFBundleIcons "CFBundleIcons~ipad"; do
+            COUNT=$($PB -c "Print :$ROOT:CFBundleAlternateIcons" "$PLIST" 2>/dev/null | grep -c "CFBundleIconName" || true)
+            echo "$ROOT declares $COUNT alternate icons with CFBundleIconName"
+          done
+          $PB -c "Print :CFBundleIcons:CFBundleAlternateIcons" "$PLIST" | head -20
+          zip -q "../$IPA" "$PLIST" Payload/YouTube.app/*.png
+          cd .. && rm -rf iconwork
+          echo "Alternate icons registered into $(basename "$IPA")"
+
+      - name: Validate version, bundle identifier, and included modules
+        env:
+          FINAL_IPA: ${{ steps.strip_ipa.outputs.final_ipa }}
+        run: |
+          set -euo pipefail
+          cp "main/packages/$FINAL_IPA" 'DumsTube-uYouEnhanced-3.0.6-Test.ipa'
+          python3 - <<'PY'
+          import plistlib
+          import re
+          import zipfile
+          with zipfile.ZipFile("DumsTube-uYouEnhanced-3.0.6-Test.ipa") as z:
+              files = z.namelist()
+              plist, = [name for name in files if re.fullmatch(r"Payload/[^/]+\.app/Info\.plist", name)]
+              app = plist.removesuffix("/Info.plist") + "/"
+              info = plistlib.loads(z.read(plist))
+              assert info["CFBundleIdentifier"] == "com.dumstube.uyou.test", info["CFBundleIdentifier"]
+              assert info["CFBundleShortVersionString"] == "21.44.4", info["CFBundleShortVersionString"]
+              assert any(p in files for p in (app + "DumsTubeLogo.dylib", app + "Frameworks/DumsTubeLogo.dylib"))
+              assert any(re.search(r"/[^/]*uyou[^/]*\.dylib$", p, re.I) for p in files if p.startswith(app))
+              assert not any(re.search(r"/(?:ytlite|ytplus|youtubeplus)\.dylib$", p, re.I) for p in files)
+              print("DumsTube and uYou verified on YouTube", info["CFBundleShortVersionString"])
+          PY
+          shasum -a 256 DumsTube-uYouEnhanced-3.0.6-Test.ipa > DumsTube-uYouEnhanced-3.0.6-Test.sha256
+
+      - name: Save as an unpublished draft
+        uses: softprops/action-gh-release@v3
+        with:
+          tag_name: dumstube-uyou-latest-${{ github.run_id }}
+          name: DumsTube uYou 3.0.6 test ${{ github.run_id }}
+          draft: true
+          fail_on_unmatched_files: true
+          files: |
+            DumsTube-uYouEnhanced-3.0.6-Test.ipa
+            DumsTube-uYouEnhanced-3.0.6-Test.sha256
