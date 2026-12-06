@@ -3,6 +3,11 @@ name: Create YouTube Plus app
 on:
   workflow_dispatch:
     inputs:
+      enable_dumstube:
+        description: "Replace the Home header wordmark with DumsTube"
+        type: boolean
+        default: false
+
       enable_youpip:
         description: "Integrate YouPiP"
         type: boolean
@@ -100,6 +105,16 @@ jobs:
       contents: write
 
     steps:
+      - uses: actions/checkout@v6
+        if: inputs.enable_dumstube
+        with:
+          persist-credentials: false
+          path: addon-src
+
+      - name: Build DumsTube logo module
+        if: inputs.enable_dumstube
+        run: bash addon-src/tweaks/dumstube/build.sh
+
       - name: Download built debs
         uses: actions/download-artifact@v8
         with:
@@ -109,7 +124,7 @@ jobs:
       - name: Hide sensitive inputs
         uses: levibostian/action-hide-sensitive-inputs@v1
         with:
-          exclude_inputs: bundle_id,display_name,enable_demc,enable_ryd,enable_ytabc,enable_youpip,enable_yq,enable_ytuhd,enable_localization,info_note,tweak_version
+          exclude_inputs: bundle_id,display_name,enable_dumstube,enable_demc,enable_ryd,enable_ytabc,enable_youpip,enable_yq,enable_ytuhd,enable_localization,info_note,tweak_version
 
       - name: Download and validate IPA
         env:
@@ -152,6 +167,7 @@ jobs:
           for f in *.deb; do
             [ -f "$f" ] && tweaks="$tweaks $f"
           done
+          if [[ -f DumsTubeLogo.dylib ]]; then tweaks="$tweaks DumsTubeLogo.dylib"; fi
           cyan -i youtube.ipa -o YouTubePlus_${{ github.event.inputs.tweak_version }}.ipa -uwef $tweaks -n "${{ github.event.inputs.display_name }}" -b ${{ github.event.inputs.bundle_id }}
 
       - name: Upload to GitHub Releases
