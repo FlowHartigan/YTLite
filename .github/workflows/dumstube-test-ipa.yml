@@ -2,6 +2,7 @@ name: Build DumsTube test IPA
 on:
   push:
     branches: [feat/dumstube-home-logo]
+    # Only a commit to this launch file starts a test package.
     paths: ['.github/workflows/dumstube-test-ipa.yml']
   workflow_dispatch:
 permissions:
