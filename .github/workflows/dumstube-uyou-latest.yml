@@ -31,7 +31,7 @@ jobs:
         with:
           repository: FlowHartigan/uYouEnhanced
           path: main
-          ref: a71045a2cc65970df29bd10b4fd14b859c5ae961
+          ref: c5db33fb23829f3083fb9afee1c81b648b3ff28b
           persist-credentials: false
           submodules: recursive
 
@@ -272,12 +272,12 @@ jobs:
           FINAL_IPA: ${{ steps.strip_ipa.outputs.final_ipa }}
         run: |
           set -euo pipefail
-          cp "main/packages/$FINAL_IPA" 'DumsTube-uYouEnhanced-3.0.6-Test.ipa'
+          cp "main/packages/$FINAL_IPA" 'DumsTube-MP4-PR3-Test.ipa'
           python3 - <<'PY'
           import plistlib
           import re
           import zipfile
-          with zipfile.ZipFile("DumsTube-uYouEnhanced-3.0.6-Test.ipa") as z:
+          with zipfile.ZipFile("DumsTube-MP4-PR3-Test.ipa") as z:
               files = z.namelist()
               plist, = [name for name in files if re.fullmatch(r"Payload/[^/]+\.app/Info\.plist", name)]
               app = plist.removesuffix("/Info.plist") + "/"
@@ -287,17 +287,19 @@ jobs:
               assert any(p in files for p in (app + "DumsTubeLogo.dylib", app + "Frameworks/DumsTubeLogo.dylib"))
               assert any(re.search(r"/[^/]*uyou[^/]*\.dylib$", p, re.I) for p in files if p.startswith(app))
               assert not any(re.search(r"/(?:ytlite|ytplus|youtubeplus)\.dylib$", p, re.I) for p in files)
-              print("DumsTube and uYou verified on YouTube", info["CFBundleShortVersionString"])
+              modules = [p for p in files if p.startswith(app) and re.search(r"/[^/]*uyou[^/]*\.dylib$", p, re.I)]
+              assert any(b"skipped redundant audio request: local MP4 already complete" in z.read(p) for p in modules), "PR #3 patch not present in the IPA"
+              print("DumsTube MP4 fix and uYou verified on YouTube", info["CFBundleShortVersionString"])
           PY
-          shasum -a 256 DumsTube-uYouEnhanced-3.0.6-Test.ipa > DumsTube-uYouEnhanced-3.0.6-Test.sha256
+          shasum -a 256 DumsTube-MP4-PR3-Test.ipa > DumsTube-MP4-PR3-Test.sha256
 
       - name: Save as an unpublished draft
         uses: softprops/action-gh-release@v3
         with:
-          tag_name: dumstube-uyou-latest-${{ github.run_id }}
-          name: DumsTube uYou 3.0.6 test ${{ github.run_id }}
+          tag_name: dumstube-mp4-pr3-${{ github.run_id }}
+          name: DumsTube MP4 PR3 Test ${{ github.run_id }}
           draft: true
           fail_on_unmatched_files: true
           files: |
-            DumsTube-uYouEnhanced-3.0.6-Test.ipa
-            DumsTube-uYouEnhanced-3.0.6-Test.sha256
+            DumsTube-MP4-PR3-Test.ipa
+            DumsTube-MP4-PR3-Test.sha256
