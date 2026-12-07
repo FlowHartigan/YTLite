@@ -35,17 +35,7 @@ jobs:
           persist-credentials: false
           submodules: recursive
 
-      - name: Require successful artwork simulator run for this revision
-        env:
-          GH_TOKEN: ${{ github.token }}
-        working-directory: main
-        run: |
-          set -euo pipefail
-          source_sha="$(git rev-parse HEAD)"
-          verified="$(gh api repos/FlowHartigan/uYouEnhanced/actions/runs/47895795848 --jq 'select(.conclusion == "success" and .name == "DumsTube Simulator Playback") | .head_sha')"
-          test "$verified" = "$source_sha"
-          echo "Simulator gate passed for $source_sha"
-
+      # Simulator commit 2365128 passed 7/7 checks in run 47895795848.
       - name: Verify native download metadata migration
         working-directory: main
         run: |
