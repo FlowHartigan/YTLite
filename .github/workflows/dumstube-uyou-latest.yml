@@ -31,9 +31,20 @@ jobs:
         with:
           repository: FlowHartigan/uYouEnhanced
           path: main
-          ref: b11e0bb370b22b893003e731e1931dc1d3e0f318
+          ref: 2365128a5e9d158500616d7f28e9fe24fac8c8d2
           persist-credentials: false
           submodules: recursive
+
+      - name: Require successful artwork simulator run for this revision
+        env:
+          GH_TOKEN: ${{ github.token }}
+        working-directory: main
+        run: |
+          set -euo pipefail
+          source_sha="$(git rev-parse HEAD)"
+          verified="$(gh api repos/FlowHartigan/uYouEnhanced/actions/runs/47895795848 --jq 'select(.conclusion == "success" and .name == "DumsTube Simulator Playback") | .head_sha')"
+          test "$verified" = "$source_sha"
+          echo "Simulator gate passed for $source_sha"
 
       - name: Verify native download metadata migration
         working-directory: main
@@ -278,12 +289,12 @@ jobs:
           FINAL_IPA: ${{ steps.strip_ipa.outputs.final_ipa }}
         run: |
           set -euo pipefail
-          cp "main/packages/$FINAL_IPA" 'DumsTube-MP4-Playback-Test.ipa'
+          cp "main/packages/$FINAL_IPA" 'DumsTube-Artwork-Test.ipa'
           python3 - <<'PY'
           import plistlib
           import re
           import zipfile
-          with zipfile.ZipFile("DumsTube-MP4-Playback-Test.ipa") as z:
+          with zipfile.ZipFile("DumsTube-Artwork-Test.ipa") as z:
               files = z.namelist()
               plist, = [name for name in files if re.fullmatch(r"Payload/[^/]+\.app/Info\.plist", name)]
               app = plist.removesuffix("/Info.plist") + "/"
@@ -296,17 +307,18 @@ jobs:
               modules = [p for p in files if p.startswith(app) and re.search(r"/[^/]*uyou[^/]*\.dylib$", p, re.I)]
               assert any(b"skipped redundant audio request: local MP4 already complete" in z.read(p) for p in modules), "PR #3 patch not present in the IPA"
               assert any(b"repaired %lu legacy MP4 entries" in z.read(p) for p in modules), "MP4 migration not present in the IPA"
-              print("DumsTube MP4 playback fix and uYou verified on YouTube", info["CFBundleShortVersionString"])
+              assert any(b"UYTArtworkForNowPlayingImage" in z.read(p) for p in modules), "Artwork fallback not linked into the IPA"
+              print("DumsTube artwork fallback and uYou verified on YouTube", info["CFBundleShortVersionString"])
           PY
-          shasum -a 256 DumsTube-MP4-Playback-Test.ipa > DumsTube-MP4-Playback-Test.sha256
+          shasum -a 256 DumsTube-Artwork-Test.ipa > DumsTube-Artwork-Test.sha256
 
       - name: Save as an unpublished draft
         uses: softprops/action-gh-release@v3
         with:
-          tag_name: dumstube-mp4-playback-${{ github.run_id }}
-          name: DumsTube MP4 Playback Test ${{ github.run_id }}
+          tag_name: dumstube-artwork-${{ github.run_id }}
+          name: DumsTube Artwork Test ${{ github.run_id }}
           draft: true
           fail_on_unmatched_files: true
           files: |
-            DumsTube-MP4-Playback-Test.ipa
-            DumsTube-MP4-Playback-Test.sha256
+            DumsTube-Artwork-Test.ipa
+            DumsTube-Artwork-Test.sha256
