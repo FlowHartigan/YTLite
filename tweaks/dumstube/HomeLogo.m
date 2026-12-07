@@ -2,8 +2,16 @@
 #import <objc/runtime.h>
 #import "LogoMatch.h"
 
-static NSString *const DTWordmark = @"DumsTube";
+static NSString *const DTWordmark = @"HartzTube";
+static Class DTHeaderClass;
+static NSHashTable<UIView *> *DTHeaders;
+static char DTSlotKey, DTReplacementKey;
 static void (*DTOriginalLayout)(UIView *, SEL);
+static void (*DTOriginalDidMove)(UIView *, SEL);
+static void (*DTOriginalSetImage)(UIImageView *, SEL, UIImage *);
+static UIImage *(*DTOriginalNamedImage)(id, SEL, NSString *);
+static UIImage *(*DTOriginalBundleImage)(id, SEL, NSString *, NSBundle *, UITraitCollection *);
+static char DTResourceKey;
 
 static UIImage *DTDrawWordmark(UIImage *original, BOOL dark) {
     CGSize size = original.size;
@@ -50,34 +58,121 @@ static UIImage *DTDrawWordmark(UIImage *original, BOOL dark) {
     return [image imageWithRenderingMode:UIImageRenderingModeAlwaysOriginal];
 }
 
-static void DTUpdateHeader(UIView *view, BOOL dark) {
+static UIImage *DTMarkNamedImage(UIImage *image, NSString *name) {
+    if (image && DTIsLogoAsset(name.UTF8String))
+        objc_setAssociatedObject(image, &DTResourceKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    return image;
+}
+
+static UIImage *DTNamedImage(id type, SEL cmd, NSString *name) {
+    return DTMarkNamedImage(DTOriginalNamedImage(type, cmd, name), name);
+}
+
+static UIImage *DTBundleImage(id type, SEL cmd, NSString *name, NSBundle *bundle, UITraitCollection *traits) {
+    return DTMarkNamedImage(DTOriginalBundleImage(type, cmd, name, bundle, traits), name);
+}
+
+static UIView *DTFindHeader(UIView *view) {
+    for (; view; view = view.superview)
+        if ([view isKindOfClass:DTHeaderClass]) return view;
+    return nil;
+}
+
+static BOOL DTIsWideLogoImage(UIImage *image) {
+    CGFloat w = image.size.width, h = image.size.height;
+    return w >= 36 && w <= 190 && h >= 10 && h <= 55 && w / h >= 2.2 && w / h <= 6.5;
+}
+
+static BOOL DTHasLogoIdentity(UIImageView *view, UIImage *image, UIView *header) {
+    if ([objc_getAssociatedObject(image, &DTResourceKey) boolValue] || DTIsWordmark(image.description.UTF8String)) return YES;
+    NSString *identifier = view.accessibilityIdentifier.lowercaseString;
+    if (DTIsLogoAsset(identifier.UTF8String) || [identifier isEqualToString:@"youtube_wordmark"]) return YES;
+    NSString *label = view.accessibilityLabel.lowercaseString;
+    if ([label isEqualToString:@"youtube"] || [label isEqualToString:@"youtube premium"]) return YES;
+    if ([objc_getAssociatedObject(view, &DTSlotKey) boolValue]) return YES;
+    // Some refreshed Home headers wrap a pre-rendered (unnamed) logo in a
+    // logo/wordmark-specific view. Never infer identity from size alone.
+    CGRect position = [view convertRect:view.bounds toView:header];
+    if (CGRectIsEmpty(position) || header.bounds.size.width < 80 ||
+        CGRectGetMidX(position) >= header.bounds.size.width * 0.45) return NO;
+    for (UIView *node = view; node && node != header; node = node.superview) {
+        NSString *name = NSStringFromClass(node.class).lowercaseString;
+        if ([name containsString:@"wordmark"] || [name containsString:@"youtubelogo"]) return YES;
+    }
+    return NO;
+}
+
+static UIImage *DTReplacement(UIImageView *view, UIImage *image, UIView *header) {
+    if (!header || !image || !DTIsWideLogoImage(image)) return nil;
+    BOOL dark = header.traitCollection.userInterfaceStyle == UIUserInterfaceStyleDark;
+    NSNumber *renderStyle = objc_getAssociatedObject(image, &DTReplacementKey);
+    if (renderStyle && renderStyle.boolValue == dark) return nil;
+    if (!renderStyle && !DTHasLogoIdentity(view, image, header)) return nil;
+    UIImage *replacement = DTDrawWordmark(image, dark);
+    if (!replacement) return nil;
+    objc_setAssociatedObject(view, &DTSlotKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    objc_setAssociatedObject(replacement, &DTReplacementKey, @(dark), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    view.accessibilityLabel = DTWordmark;
+    return replacement;
+}
+
+static void DTSetImage(UIImageView *view, SEL cmd, UIImage *image) {
+    if (!NSThread.isMainThread) { DTOriginalSetImage(view, cmd, image); return; }
+    UIView *header = DTFindHeader(view);
+    DTOriginalSetImage(view, cmd, DTReplacement(view, image, header) ?: image);
+}
+
+static void DTUpdateHeader(UIView *view, UIView *header) {
     if ([view isKindOfClass:UIImageView.class]) {
         UIImageView *imageView = (UIImageView *)view;
-        UIImage *source = imageView.image;
-        if (DTIsWordmark(source.description.UTF8String)) {
-            UIImage *replacement = DTDrawWordmark(source, dark);
-            if (replacement) imageView.image = replacement;
-        }
+        UIImage *replacement = DTReplacement(imageView, imageView.image, header);
+        if (replacement) DTOriginalSetImage(imageView, @selector(setImage:), replacement);
     }
-    for (UIView *child in view.subviews) DTUpdateHeader(child, dark);
+    for (UIView *child in view.subviews) DTUpdateHeader(child, header);
 }
 
 static void DTLayout(UIView *header, SEL cmd) {
     DTOriginalLayout(header, cmd);
-    DTUpdateHeader(header, header.traitCollection.userInterfaceStyle == UIUserInterfaceStyleDark);
+    [DTHeaders addObject:header];
+    DTUpdateHeader(header, header);
+}
+
+static void DTDidMove(UIView *header, SEL cmd) {
+    DTOriginalDidMove(header, cmd);
+    if (header.window) {
+        [DTHeaders addObject:header];
+        DTUpdateHeader(header, header);
+    }
+}
+
+static IMP DTSwap(Class cls, SEL selector, IMP replacement) {
+    Method method = class_getInstanceMethod(cls, selector);
+    if (!method) return NULL;
+    IMP original = method_getImplementation(method);
+    const char *encoding = method_getTypeEncoding(method);
+    if (!class_addMethod(cls, selector, replacement, encoding))
+        class_replaceMethod(cls, selector, replacement, encoding);
+    return original;
 }
 
 __attribute__((constructor))
 static void DTInstall(void) {
     dispatch_async(dispatch_get_main_queue(), ^{
-        Class header = NSClassFromString(@"YTHeaderView");
-        if (!header || ![header isSubclassOfClass:UIView.class]) return;
-        SEL selector = @selector(layoutSubviews);
-        Method method = class_getInstanceMethod(header, selector);
-        if (!method) return;
-        DTOriginalLayout = (void (*)(UIView *, SEL))method_getImplementation(method);
-        if (!class_addMethod(header, selector, (IMP)DTLayout, method_getTypeEncoding(method))) {
-            class_replaceMethod(header, selector, (IMP)DTLayout, method_getTypeEncoding(method));
-        }
+        DTHeaderClass = NSClassFromString(@"YTHeaderView");
+        if (!DTHeaderClass || ![DTHeaderClass isSubclassOfClass:UIView.class]) return;
+        DTHeaders = [NSHashTable weakObjectsHashTable];
+        Class imageMeta = object_getClass(UIImage.class);
+        DTOriginalNamedImage = (UIImage *(*)(id, SEL, NSString *))DTSwap(imageMeta, @selector(imageNamed:), (IMP)DTNamedImage);
+        DTOriginalBundleImage = (UIImage *(*)(id, SEL, NSString *, NSBundle *, UITraitCollection *))DTSwap(
+            imageMeta, @selector(imageNamed:inBundle:compatibleWithTraitCollection:), (IMP)DTBundleImage);
+        DTOriginalSetImage = (void (*)(UIImageView *, SEL, UIImage *))DTSwap(UIImageView.class, @selector(setImage:), (IMP)DTSetImage);
+        if (!DTOriginalSetImage) return;
+        DTOriginalLayout = (void (*)(UIView *, SEL))DTSwap(DTHeaderClass, @selector(layoutSubviews), (IMP)DTLayout);
+        DTOriginalDidMove = (void (*)(UIView *, SEL))DTSwap(DTHeaderClass, @selector(didMoveToWindow), (IMP)DTDidMove);
+        [NSNotificationCenter.defaultCenter addObserverForName:UIApplicationDidBecomeActiveNotification
+            object:nil queue:NSOperationQueue.mainQueue usingBlock:^(__unused NSNotification *note) {
+                for (UIView *header in DTHeaders.allObjects)
+                    if (header.window) DTUpdateHeader(header, header);
+            }];
     });
 }

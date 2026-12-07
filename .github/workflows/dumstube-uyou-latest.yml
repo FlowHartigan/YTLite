@@ -12,7 +12,33 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  wordmark:
+    name: Verify HartzTube after relaunch
+    runs-on: macos-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Test asset identity
+        run: |
+          cc -std=c11 -Wall -Wextra -Werror tweaks/dumstube/test_logo_match.c -o "$RUNNER_TEMP/test_logo_match"
+          "$RUNNER_TEMP/test_logo_match"
+      - name: Test relaunch and host logo refresh on iPhone simulator
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: 1
+        run: |
+          command -v xcodegen >/dev/null || brew install xcodegen
+          bash tweaks/dumstube/Simulator/run.sh "$RUNNER_TEMP/wordmark-results"
+      - name: Keep the simulator report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: hartztube-simulator-results
+          path: ${{ runner.temp }}/wordmark-results
+          if-no-files-found: warn
   build:
+    needs: wordmark
     name: Build uYouEnhanced
     runs-on: macos-26-intel
     permissions:
@@ -279,12 +305,12 @@ jobs:
           FINAL_IPA: ${{ steps.strip_ipa.outputs.final_ipa }}
         run: |
           set -euo pipefail
-          cp "main/packages/$FINAL_IPA" 'DumsTube-Artwork-Test.ipa'
+          cp "main/packages/$FINAL_IPA" 'HartzTube-Wordmark-Test.ipa'
           python3 - <<'PY'
           import plistlib
           import re
           import zipfile
-          with zipfile.ZipFile("DumsTube-Artwork-Test.ipa") as z:
+          with zipfile.ZipFile("HartzTube-Wordmark-Test.ipa") as z:
               files = z.namelist()
               plist, = [name for name in files if re.fullmatch(r"Payload/[^/]+\.app/Info\.plist", name)]
               app = plist.removesuffix("/Info.plist") + "/"
@@ -298,17 +324,19 @@ jobs:
               assert any(b"skipped redundant audio request: local MP4 already complete" in z.read(p) for p in modules), "PR #3 patch not present in the IPA"
               assert any(b"repaired %lu legacy MP4 entries" in z.read(p) for p in modules), "MP4 migration not present in the IPA"
               assert any(b"UYTArtworkForNowPlayingImage" in z.read(p) for p in modules), "Artwork fallback not linked into the IPA"
-              print("DumsTube artwork fallback and uYou verified on YouTube", info["CFBundleShortVersionString"])
+              logo_path = next(p for p in (app + "DumsTubeLogo.dylib", app + "Frameworks/DumsTubeLogo.dylib") if p in files)
+              assert b"HartzTube" in z.read(logo_path), "HartzTube wordmark not present in the IPA"
+              print("HartzTube wordmark and uYou verified on YouTube", info["CFBundleShortVersionString"])
           PY
-          shasum -a 256 DumsTube-Artwork-Test.ipa > DumsTube-Artwork-Test.sha256
+          shasum -a 256 HartzTube-Wordmark-Test.ipa > HartzTube-Wordmark-Test.sha256
 
       - name: Save as an unpublished draft
         uses: softprops/action-gh-release@v3
         with:
-          tag_name: dumstube-artwork-${{ github.run_id }}
-          name: DumsTube Artwork Test ${{ github.run_id }}
+          tag_name: hartztube-wordmark-${{ github.run_id }}
+          name: HartzTube Wordmark Test ${{ github.run_id }}
           draft: true
           fail_on_unmatched_files: true
           files: |
-            DumsTube-Artwork-Test.ipa
-            DumsTube-Artwork-Test.sha256
+            HartzTube-Wordmark-Test.ipa
+            HartzTube-Wordmark-Test.sha256
