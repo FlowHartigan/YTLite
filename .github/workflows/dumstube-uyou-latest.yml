@@ -2,7 +2,7 @@ name: Build DumsTube with latest uYouEnhanced source
 on:
   push:
     branches: [test/dumstube-uyou-latest]
-    paths: ['.github/workflows/dumstube-uyou-latest.yml']
+    paths: ['.github/workflows/dumstube-uyou-latest.yml', 'tweaks/dumstube/**']
   workflow_dispatch:
 permissions:
   contents: read
@@ -24,6 +24,8 @@ jobs:
         run: |
           cc -std=c11 -Wall -Wextra -Werror tweaks/dumstube/test_logo_match.c -o "$RUNNER_TEMP/test_logo_match"
           "$RUNNER_TEMP/test_logo_match"
+      - name: Link the logo module for an iPhone device
+        run: bash tweaks/dumstube/build.sh "$RUNNER_TEMP/DumsTubeLogo.dylib"
       - name: Test relaunch and host logo refresh on iPhone simulator
         env:
           HOMEBREW_NO_AUTO_UPDATE: 1
