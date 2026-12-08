@@ -5,9 +5,11 @@
 static NSString *const DTWordmark = @"HartzTube";
 static Class DTHeaderClass;
 static NSHashTable<UIView *> *DTHeaders;
-static char DTSlotKey, DTReplacementKey;
+static char DTSlotKey, DTReplacementKey, DTCustomTitleKey, DTVisualKey;
 static void (*DTOriginalLayout)(UIView *, SEL);
 static void (*DTOriginalDidMove)(UIView *, SEL);
+static void (*DTOriginalSetCustomTitle)(UIView *, SEL, UIView *);
+static void (*DTOriginalSetTitle)(UIView *, SEL, NSString *);
 static void (*DTOriginalSetImage)(UIImageView *, SEL, UIImage *);
 static UIImage *(*DTOriginalNamedImage)(id, SEL, NSString *);
 static UIImage *(*DTOriginalBundleImage)(id, SEL, NSString *, NSBundle *, UITraitCollection *);
@@ -83,13 +85,45 @@ static BOOL DTIsWideLogoImage(UIImage *image) {
     return w >= 36 && w <= 190 && h >= 10 && h <= 55 && w / h >= 2.2 && w / h <= 6.5;
 }
 
+static BOOL DTIsNativeTitle(NSString *value) {
+    if (![value isKindOfClass:NSString.class]) return NO;
+    NSString *title = [value stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet].lowercaseString;
+    return [title isEqualToString:@"youtube"] || [title isEqualToString:@"youtube premium"];
+}
+
+static BOOL DTInCustomTitle(UIView *view, UIView *header) {
+    UIView *slot = objc_getAssociatedObject(header, &DTCustomTitleKey);
+    for (UIView *node = view; node && node != header; node = node.superview)
+        if (node == slot) return YES;
+    return NO;
+}
+
+static BOOL DTMatchesAnonymousTitle(UIImage *image) {
+    NSNumber *cached = objc_getAssociatedObject(image, &DTVisualKey);
+    if (cached) return cached.boolValue;
+    CGImageRef source = image.CGImage;
+    if (!source) return NO;
+    enum { width = 96, height = 24 };
+    unsigned char rgba[width * height * 4] = {0};
+    CGColorSpaceRef colors = CGColorSpaceCreateDeviceRGB();
+    CGContextRef context = CGBitmapContextCreate(rgba, width, height, 8, width * 4, colors,
+        kCGImageAlphaPremultipliedLast | kCGBitmapByteOrder32Big);
+    CGColorSpaceRelease(colors);
+    if (!context) return NO;
+    CGContextDrawImage(context, CGRectMake(0, 0, width, height), source);
+    CGContextRelease(context);
+    BOOL matches = DTLooksLikePlayWordmark(rgba, width, height);
+    objc_setAssociatedObject(image, &DTVisualKey, @(matches), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    return matches;
+}
+
 static BOOL DTHasLogoIdentity(UIImageView *view, UIImage *image, UIView *header) {
     if ([objc_getAssociatedObject(image, &DTResourceKey) boolValue] || DTIsWordmark(image.description.UTF8String)) return YES;
     NSString *identifier = view.accessibilityIdentifier.lowercaseString;
     if (DTIsLogoAsset(identifier.UTF8String) || [identifier isEqualToString:@"youtube_wordmark"]) return YES;
-    NSString *label = view.accessibilityLabel.lowercaseString;
-    if ([label isEqualToString:@"youtube"] || [label isEqualToString:@"youtube premium"]) return YES;
+    if (DTIsNativeTitle(view.accessibilityLabel)) return YES;
     if ([objc_getAssociatedObject(view, &DTSlotKey) boolValue]) return YES;
+    if (DTInCustomTitle(view, header) && DTMatchesAnonymousTitle(image)) return YES;
     // Some refreshed Home headers wrap a pre-rendered (unnamed) logo in a
     // logo/wordmark-specific view. Never infer identity from size alone.
     CGRect position = [view convertRect:view.bounds toView:header];
@@ -127,8 +161,30 @@ static void DTUpdateHeader(UIView *view, UIView *header) {
         UIImageView *imageView = (UIImageView *)view;
         UIImage *replacement = DTReplacement(imageView, imageView.image, header);
         if (replacement) DTOriginalSetImage(imageView, @selector(setImage:), replacement);
+    } else if ([view isKindOfClass:UILabel.class] && DTInCustomTitle(view, header)) {
+        UILabel *label = (UILabel *)view;
+        if (DTIsNativeTitle(label.text)) {
+            NSDictionary *attributes = label.attributedText.length
+                ? [label.attributedText attributesAtIndex:0 effectiveRange:NULL] : nil;
+            if (attributes)
+                label.attributedText = [[NSAttributedString alloc] initWithString:DTWordmark attributes:attributes];
+            else
+                label.text = DTWordmark;
+            label.accessibilityLabel = DTWordmark;
+        }
     }
     for (UIView *child in view.subviews) DTUpdateHeader(child, header);
+}
+
+static void DTSetCustomTitle(UIView *header, SEL cmd, UIView *title) {
+    if (NSThread.isMainThread)
+        objc_setAssociatedObject(header, &DTCustomTitleKey, title, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    DTOriginalSetCustomTitle(header, cmd, title);
+    if (title && NSThread.isMainThread) DTUpdateHeader(title, header);
+}
+
+static void DTSetTitle(UIView *header, SEL cmd, NSString *title) {
+    DTOriginalSetTitle(header, cmd, DTIsNativeTitle(title) ? DTWordmark : title);
 }
 
 static void DTLayout(UIView *header, SEL cmd) {
@@ -169,6 +225,10 @@ static void DTInstall(void) {
         if (!DTOriginalSetImage) return;
         DTOriginalLayout = (void (*)(UIView *, SEL))DTSwap(DTHeaderClass, @selector(layoutSubviews), (IMP)DTLayout);
         DTOriginalDidMove = (void (*)(UIView *, SEL))DTSwap(DTHeaderClass, @selector(didMoveToWindow), (IMP)DTDidMove);
+        DTOriginalSetCustomTitle = (void (*)(UIView *, SEL, UIView *))DTSwap(
+            DTHeaderClass, NSSelectorFromString(@"setCustomTitleView:"), (IMP)DTSetCustomTitle);
+        DTOriginalSetTitle = (void (*)(UIView *, SEL, NSString *))DTSwap(
+            DTHeaderClass, NSSelectorFromString(@"setTitle:"), (IMP)DTSetTitle);
         [NSNotificationCenter.defaultCenter addObserverForName:UIApplicationDidBecomeActiveNotification
             object:nil queue:NSOperationQueue.mainQueue usingBlock:^(__unused NSNotification *note) {
                 for (UIView *header in DTHeaders.allObjects)

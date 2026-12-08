@@ -15,7 +15,7 @@ jobs:
   wordmark:
     name: Verify HartzTube after relaunch
     runs-on: macos-26-intel
-    timeout-minutes: 30
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@v7
         with:
@@ -28,6 +28,25 @@ jobs:
           "$RUNNER_TEMP/test_logo_match"
       - name: Link the logo module for an iPhone device
         run: bash tweaks/dumstube/build.sh "$RUNNER_TEMP/DumsTubeLogo.dylib"
+      - name: Check out the earlier module for the regression control
+        uses: actions/checkout@v7
+        with:
+          ref: 4243c582f60224bf5213de4cb6f2c14ed0d41c3c
+          path: .wordmark-reference
+          persist-credentials: false
+      - name: Confirm that the unnamed title regresses with the earlier module
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: 1
+          HARTZTUBE_TEST_ONLY: WordmarkHarnessTests/WordmarkTests/testAnonymousNativeTitleOnRelaunchAndRefresh
+        run: |
+          command -v xcodegen >/dev/null || brew install xcodegen
+          export HARTZTUBE_REFERENCE_LOGO="$PWD/.wordmark-reference/tweaks/dumstube/HomeLogo.m"
+          if bash tweaks/dumstube/Simulator/run.sh "$RUNNER_TEMP/wordmark-results/old"; then
+            echo "::error::The regression test unexpectedly passed with the previous code"
+            exit 1
+          fi
+          grep -F 'Native title was not replaced' "$RUNNER_TEMP/wordmark-results/old/xcodebuild.log"
+          echo "Regression reproduced with the earlier title handling"
       - name: Test relaunch and host logo refresh on iPhone simulator
         env:
           HOMEBREW_NO_AUTO_UPDATE: 1
@@ -319,6 +338,8 @@ jobs:
           python3 - <<'PY'
           import plistlib
           import re
+          import subprocess
+          import tempfile
           import zipfile
           with zipfile.ZipFile("HartzTube.ipa") as z:
               files = z.namelist()
@@ -336,6 +357,24 @@ jobs:
               assert any(b"UYTArtworkForNowPlayingImage" in z.read(p) for p in modules), "Artwork fallback not linked into the IPA"
               logo_path = next(p for p in (app + "DumsTubeLogo.dylib", app + "Frameworks/DumsTubeLogo.dylib") if p in files)
               assert b"HartzTube" in z.read(logo_path), "HartzTube wordmark not present in the IPA"
+              with tempfile.TemporaryDirectory() as work:
+                  from pathlib import Path
+                  candidates = [app + info["CFBundleExecutable"], app + "Frameworks/Module_Framework.framework/Module_Framework"]
+                  linked = False
+                  host_has_header = False
+                  host_has_custom_title = False
+                  for binary in [p for p in candidates if p in files]:
+                      entry = Path(work) / binary.rsplit("/", 1)[-1]
+                      data = z.read(binary)
+                      host_has_header |= b"YTHeaderView\x00" in data
+                      host_has_custom_title |= b"setCustomTitleView:\x00" in data
+                      entry.write_bytes(data)
+                      loads = subprocess.check_output(["xcrun", "otool", "-arch", "arm64", "-L", str(entry)], text=True)
+                      linked |= bool(re.search(r"/DumsTubeLogo\.dylib\s+\(", loads))
+                  assert linked, "The HartzTube module is packaged, but no app executable references it"
+                  assert host_has_header and host_has_custom_title, "The host is missing the header class or custom title selector"
+                  print("HartzTube module referenced by the device executable")
+                  print("Host binary contains YTHeaderView and setCustomTitleView:")
               print("HartzTube wordmark and uYou verified on YouTube", info["CFBundleShortVersionString"])
           PY
           shasum -a 256 HartzTube.ipa > HartzTube.sha256

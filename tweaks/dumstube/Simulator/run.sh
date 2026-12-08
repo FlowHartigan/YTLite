@@ -8,7 +8,8 @@ work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
 cp -R "$source_dir/Simulator/." "$work/"
 mkdir -p "$work/Logo" "$work/Resources"
-cp "$source_dir/"{HomeLogo.m,LogoMatch.h} "$work/Logo/"
+cp "${HARTZTUBE_REFERENCE_LOGO:-$source_dir/HomeLogo.m}" "$work/Logo/HomeLogo.m"
+cp "$source_dir/LogoMatch.h" "$work/Logo/"
 python3 - "$work/Resources/youtube_logo.png" <<'PY'
 import struct,sys,zlib
 def chunk(kind, data):
@@ -37,6 +38,11 @@ PY
 )"
 xcrun simctl boot "$id" || xcrun simctl list devices booted | grep -F "$id"
 xcrun simctl bootstatus "$id" -b
+extra=()
+if [[ -n "${HARTZTUBE_TEST_ONLY:-}" ]]; then
+    extra+=("-only-testing:$HARTZTUBE_TEST_ONLY")
+fi
 xcodebuild test -project WordmarkHarness.xcodeproj -scheme WordmarkHarness \
   -destination "id=$id" -parallel-testing-enabled NO \
-  -resultBundlePath "$out/WordmarkHarness.xcresult" | tee "$out/xcodebuild.log"
+  ${extra[@]+"${extra[@]}"} -resultBundlePath "$out/WordmarkHarness.xcresult" | tee "$out/xcodebuild.log"
+

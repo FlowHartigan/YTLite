@@ -2,7 +2,24 @@ import SwiftUI
 import UIKit
 
 @objc(YTHeaderView)
-final class FixtureYTHeaderView: UIView {}
+final class FixtureYTHeaderView: UIView {
+    private var titleSlot: UIView?
+
+    @objc(setCustomTitleView:)
+    dynamic func installCustomTitle(_ title: UIView?) {
+        titleSlot?.removeFromSuperview()
+        titleSlot = title
+        if let title { addSubview(title) }
+    }
+
+    @objc(setTitle:)
+    dynamic func installTextTitle(_ title: String?) {
+        let label = UILabel(frame: CGRect(x: 18, y: 12, width: 140, height: 24))
+        label.text = title
+        label.accessibilityIdentifier = "fixture-native-text"
+        installCustomTitle(label)
+    }
+}
 
 @main
 struct WordmarkHarnessApp: App {
@@ -18,6 +35,8 @@ final class FixtureController: UIViewController {
     private var header: FixtureYTHeaderView?
     private var logo: UIImageView?
     private var cycle = 0
+    private var anonymousLogo: Bool { ProcessInfo.processInfo.arguments.contains("--anonymous-title") }
+    private var textTitle: Bool { ProcessInfo.processInfo.arguments.contains("--text-title") }
 
     override func viewDidLoad() {
         super.viewDidLoad()
@@ -61,25 +80,34 @@ final class FixtureController: UIViewController {
         logo.isAccessibilityElement = true
         logo.accessibilityIdentifier = "fixture-logo"
         let other = UIImageView(frame: CGRect(x: 244, y: 12, width: 96, height: 24))
-        other.image = synthetic()
+        other.image = anonymousLogo ? anonymousNativeLogo() : synthetic()
         other.accessibilityLabel = "Unrelated image"
         other.accessibilityIdentifier = "unrelated"
         other.isAccessibilityElement = true
-        current.addSubview(logo)
         current.addSubview(other)
+        if textTitle {
+            current.installTextTitle("YouTube")
+        } else if anonymousLogo {
+            let slot = UIView(frame: CGRect(x: 18, y: 12, width: 96, height: 24))
+            logo.frame = slot.bounds
+            slot.addSubview(logo)
+            current.installCustomTitle(slot)
+        } else {
+            current.addSubview(logo)
+        }
         self.header = current
         self.logo = logo
         // Model the async logo assignment seen on the real Home screen.
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self, weak logo] in
             guard let self, let logo, logo === self.logo else { return }
-            logo.image = UIImage(named: "youtube_logo")
+            logo.image = self.anonymousLogo ? self.anonymousNativeLogo() : UIImage(named: "youtube_logo")
         }
     }
 
     @objc private func restoreOriginal() {
         // Once recognized, even a new unnamed/freshly rendered image can arrive.
         logo?.accessibilityLabel = "Native replacement"
-        logo?.image = synthetic()
+        logo?.image = anonymousLogo ? anonymousNativeLogo() : synthetic()
         cycle += 1
         view.accessibilityValue = String(cycle)
     }
@@ -101,8 +129,25 @@ final class FixtureController: UIViewController {
                                     bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
             context?.draw(point, in: CGRect(x: 0, y: 0, width: 1, height: 1))
         }
-        sender.accessibilityValue = pixel[0] > 170 && pixel[1] < 125 && pixel[2] < 140
+        sender.accessibilityValue = pixel[0] > 230 && pixel[1] < 125 && pixel[2] < 140
             ? "red badge" : "native image"
+    }
+
+    private func anonymousNativeLogo() -> UIImage {
+        UIGraphicsImageRenderer(size: CGSize(width: 96, height: 24)).image { _ in
+            UIColor(red: 0.75, green: 0, blue: 0.08, alpha: 1).setFill()
+            UIBezierPath(roundedRect: CGRect(x: 0, y: 4, width: 25, height: 16), cornerRadius: 4).fill()
+            UIColor.white.setFill()
+            let play = UIBezierPath()
+            play.move(to: CGPoint(x: 10, y: 8))
+            play.addLine(to: CGPoint(x: 10, y: 16))
+            play.addLine(to: CGPoint(x: 17, y: 12))
+            play.close()
+            play.fill()
+            ("YouTube" as NSString).draw(at: CGPoint(x: 29, y: 3), withAttributes: [
+                .font: UIFont.boldSystemFont(ofSize: 15), .foregroundColor: UIColor.black
+            ])
+        }
     }
 
     private func synthetic() -> UIImage {
