@@ -1,4 +1,4 @@
-name: Build DumsTube with latest uYouEnhanced source
+name: Build and verify HartzTube
 on:
   push:
     branches: [test/dumstube-uyou-latest]
@@ -20,6 +20,8 @@ jobs:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
+      - name: Test installed app name and localized overrides
+        run: python3 -m unittest discover -s tweaks/dumstube -p test_app_name.py -v
       - name: Test asset identity
         run: |
           cc -std=c11 -Wall -Wextra -Werror tweaks/dumstube/test_logo_match.c -o "$RUNNER_TEMP/test_logo_match"
@@ -187,7 +189,7 @@ jobs:
         run: |
           cd main
           sed -i '' "s/^BUNDLE_ID .*/BUNDLE_ID = com.dumstube.uyou.test/" Makefile || echo "BUNDLE_ID = com.dumstube.uyou.test" >> Makefile
-          sed -i '' "s/^DISPLAY_NAME .*/DISPLAY_NAME = DumsTube Test/" Makefile || echo "DISPLAY_NAME = DumsTube Test" >> Makefile
+          sed -i '' "s/^DISPLAY_NAME .*/DISPLAY_NAME = HartzTube/" Makefile || echo "DISPLAY_NAME = HartzTube" >> Makefile
           sed -i '' "s/^export TARGET .*/export TARGET = iphone:clang:26.5:15.0/" Makefile || echo "export TARGET = iphone:clang:26.5:15.0" >> Makefile
           make package THEOS_PACKAGE_SCHEME=rootless IPA=Payload/YouTube.app FINALPACKAGE=1 YTUHD_ENABLED=0 SPONSORBLOCK_ENABLED=0
           echo "package=$(ls -t packages | head -n1)" >> $GITHUB_OUTPUT
@@ -213,7 +215,7 @@ jobs:
           for f in main/packages/*.deb; do
             [ -f "$f" ] && tweaks="$tweaks $f"
           done
-          cyan -i "$IPA_IN" -o "$OUTNAME" -uwef $tweaks -n "DumsTube Test" -b com.dumstube.uyou.test
+          cyan -i "$IPA_IN" -o "$OUTNAME" -uwef $tweaks -n "HartzTube" -b com.dumstube.uyou.test
 
       - name: Strip Unresignable Extensions From Final IPA
         id: strip_ipa
@@ -302,17 +304,23 @@ jobs:
           cd .. && rm -rf iconwork
           echo "Alternate icons registered into $(basename "$IPA")"
 
-      - name: Validate version, bundle identifier, and included modules
+      - name: Set the installed app name in all localizations
+        env:
+          FINAL_IPA: ${{ steps.strip_ipa.outputs.final_ipa }}
+        run: python3 tweaks/dumstube/app_name.py "main/packages/$FINAL_IPA"
+
+      - name: Validate version, bundle identifier, app name, and included modules
         env:
           FINAL_IPA: ${{ steps.strip_ipa.outputs.final_ipa }}
         run: |
           set -euo pipefail
-          cp "main/packages/$FINAL_IPA" 'HartzTube-Wordmark-Test.ipa'
+          cp "main/packages/$FINAL_IPA" 'HartzTube.ipa'
+          python3 tweaks/dumstube/app_name.py --verify-only HartzTube.ipa
           python3 - <<'PY'
           import plistlib
           import re
           import zipfile
-          with zipfile.ZipFile("HartzTube-Wordmark-Test.ipa") as z:
+          with zipfile.ZipFile("HartzTube.ipa") as z:
               files = z.namelist()
               plist, = [name for name in files if re.fullmatch(r"Payload/[^/]+\.app/Info\.plist", name)]
               app = plist.removesuffix("/Info.plist") + "/"
@@ -330,15 +338,15 @@ jobs:
               assert b"HartzTube" in z.read(logo_path), "HartzTube wordmark not present in the IPA"
               print("HartzTube wordmark and uYou verified on YouTube", info["CFBundleShortVersionString"])
           PY
-          shasum -a 256 HartzTube-Wordmark-Test.ipa > HartzTube-Wordmark-Test.sha256
+          shasum -a 256 HartzTube.ipa > HartzTube.sha256
 
       - name: Save as an unpublished draft
         uses: softprops/action-gh-release@v3
         with:
           tag_name: hartztube-wordmark-${{ github.run_id }}
-          name: HartzTube Wordmark Test ${{ github.run_id }}
+          name: HartzTube Test ${{ github.run_id }}
           draft: true
           fail_on_unmatched_files: true
           files: |
-            HartzTube-Wordmark-Test.ipa
-            HartzTube-Wordmark-Test.sha256
+            HartzTube.ipa
+            HartzTube.sha256

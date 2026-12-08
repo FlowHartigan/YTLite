@@ -6,6 +6,9 @@ final class WordmarkTests: XCTestCase {
         let visible = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label == %@", "HartzTube"), object: logo)
         XCTAssertEqual(XCTWaiter.wait(for: [visible], timeout: 10), .completed)
         XCTAssertEqual(app.descendants(matching: .any)["unrelated"].label, "Unrelated image")
+        let inspect = app.buttons["inspect"]
+        inspect.tap()
+        XCTAssertEqual(inspect.value as? String, "red badge")
     }
 
     func testColdRelaunchKeepsWordmark() {

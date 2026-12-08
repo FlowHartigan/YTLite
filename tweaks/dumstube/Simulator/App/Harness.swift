@@ -30,7 +30,11 @@ final class FixtureController: UIViewController {
         reload.setTitle("Host replaces logo", for: .normal)
         reload.accessibilityIdentifier = "reload-logo"
         reload.addTarget(self, action: #selector(restoreOriginal), for: .touchUpInside)
-        let actions = UIStackView(arrangedSubviews: [recreate, reload])
+        let inspect = UIButton(type: .system)
+        inspect.setTitle("Check rendered badge", for: .normal)
+        inspect.accessibilityIdentifier = "inspect"
+        inspect.addTarget(self, action: #selector(checkRenderedBadge(_:)), for: .touchUpInside)
+        let actions = UIStackView(arrangedSubviews: [recreate, reload, inspect])
         actions.axis = .vertical
         actions.spacing = 16
         actions.translatesAutoresizingMaskIntoConstraints = false
@@ -78,6 +82,27 @@ final class FixtureController: UIViewController {
         logo?.image = synthetic()
         cycle += 1
         view.accessibilityValue = String(cycle)
+    }
+
+    @objc private func checkRenderedBadge(_ sender: UIButton) {
+        // Sample inside the red badge (away from the white triangle).
+        guard let image = logo?.image?.cgImage,
+              let point = image.cropping(to: CGRect(
+                  x: CGFloat(image.width / 16), y: CGFloat(image.height / 2), width: 1, height: 1
+              )) else {
+            sender.accessibilityValue = "missing image"
+            return
+        }
+        var pixel = [UInt8](repeating: 0, count: 4)
+        pixel.withUnsafeMutableBytes { (bytes: UnsafeMutableRawBufferPointer) in
+            let context = CGContext(data: bytes.baseAddress, width: 1, height: 1,
+                                    bitsPerComponent: 8, bytesPerRow: 4,
+                                    space: CGColorSpaceCreateDeviceRGB(),
+                                    bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
+            context?.draw(point, in: CGRect(x: 0, y: 0, width: 1, height: 1))
+        }
+        sender.accessibilityValue = pixel[0] > 170 && pixel[1] < 125 && pixel[2] < 140
+            ? "red badge" : "native image"
     }
 
     private func synthetic() -> UIImage {
