@@ -35,7 +35,21 @@ final class FixtureController: UIViewController {
     private var header: FixtureYTHeaderView?
     private var logo: UIImageView?
     private var cycle = 0
-    private var anonymousLogo: Bool { ProcessInfo.processInfo.arguments.contains("--anonymous-title") }
+    private var lifecycleScenario: Bool {
+        ProcessInfo.processInfo.arguments.contains("--first-then-anonymous")
+    }
+    private lazy var anonymousLogo: Bool = {
+        guard lifecycleScenario else { return false }
+        let files = FileManager.default
+        let marker = files.urls(for: .cachesDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("wordmark-harness-has-launched")
+        if ProcessInfo.processInfo.arguments.contains("--reset-launch-history") {
+            try? files.removeItem(at: marker)
+        }
+        let hasLaunched = files.fileExists(atPath: marker.path)
+        if !hasLaunched { try? Data([1]).write(to: marker, options: .atomic) }
+        return hasLaunched
+    }()
     private var textTitle: Bool { ProcessInfo.processInfo.arguments.contains("--text-title") }
 
     override func viewDidLoad() {
@@ -53,7 +67,10 @@ final class FixtureController: UIViewController {
         inspect.setTitle("Check rendered badge", for: .normal)
         inspect.accessibilityIdentifier = "inspect"
         inspect.addTarget(self, action: #selector(checkRenderedBadge(_:)), for: .touchUpInside)
-        let actions = UIStackView(arrangedSubviews: [recreate, reload, inspect])
+        let mode = UILabel()
+        mode.accessibilityIdentifier = "fixture-mode"
+        mode.text = anonymousLogo ? "Anonymous title after relaunch" : "Named title on first launch"
+        let actions = UIStackView(arrangedSubviews: [recreate, reload, inspect, mode])
         actions.axis = .vertical
         actions.spacing = 16
         actions.translatesAutoresizingMaskIntoConstraints = false
@@ -87,7 +104,7 @@ final class FixtureController: UIViewController {
         current.addSubview(other)
         if textTitle {
             current.installTextTitle("YouTube")
-        } else if anonymousLogo {
+        } else if lifecycleScenario {
             let slot = UIView(frame: CGRect(x: 18, y: 12, width: 96, height: 24))
             logo.frame = slot.bounds
             slot.addSubview(logo)

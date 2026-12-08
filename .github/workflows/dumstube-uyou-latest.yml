@@ -45,8 +45,8 @@ jobs:
             echo "::error::The regression test unexpectedly passed with the previous code"
             exit 1
           fi
-          grep -F 'Native title was not replaced' "$RUNNER_TEMP/wordmark-results/old/xcodebuild.log"
-          echo "Regression reproduced with the earlier title handling"
+          grep -F 'Native title was not replaced after the second launch' "$RUNNER_TEMP/wordmark-results/old/xcodebuild.log"
+          echo "Regression reproduced with the earlier title handling: correct on first launch, lost on second"
       - name: Test relaunch and host logo refresh on iPhone simulator
         env:
           HOMEBREW_NO_AUTO_UPDATE: 1
