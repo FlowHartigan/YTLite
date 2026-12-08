@@ -12,12 +12,15 @@ final class FixtureYTHeaderView: UIView {
         if let title { addSubview(title) }
     }
 
+    @objc(customTitleView)
+    dynamic func liveCustomTitle() -> UIView? { titleSlot }
+
     @objc(setTitle:)
     dynamic func installTextTitle(_ title: String?) {
         let label = UILabel(frame: CGRect(x: 18, y: 12, width: 140, height: 24))
         label.text = title
         label.accessibilityIdentifier = "fixture-native-text"
-        installCustomTitle(label)
+        _ = perform(NSSelectorFromString("setCustomTitleView:"), with: label)
     }
 }
 
@@ -103,12 +106,12 @@ final class FixtureController: UIViewController {
         other.isAccessibilityElement = true
         current.addSubview(other)
         if textTitle {
-            current.installTextTitle("YouTube")
+            _ = current.perform(NSSelectorFromString("setTitle:"), with: "YouTube" as NSString)
         } else if lifecycleScenario {
             let slot = UIView(frame: CGRect(x: 18, y: 12, width: 96, height: 24))
             logo.frame = slot.bounds
             slot.addSubview(logo)
-            current.installCustomTitle(slot)
+            _ = current.perform(NSSelectorFromString("setCustomTitleView:"), with: slot)
         } else {
             current.addSubview(logo)
         }

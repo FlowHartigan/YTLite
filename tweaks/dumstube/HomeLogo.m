@@ -1,5 +1,7 @@
 #import <UIKit/UIKit.h>
 #import <objc/runtime.h>
+#import <objc/message.h>
+#import <TargetConditionals.h>
 #import "LogoMatch.h"
 
 static NSString *const DTWordmark = @"HartzTube";
@@ -91,8 +93,26 @@ static BOOL DTIsNativeTitle(NSString *value) {
     return [title isEqualToString:@"youtube"] || [title isEqualToString:@"youtube premium"];
 }
 
+static UIView *DTLiveCustomTitle(UIView *header) {
+    // At a warm data restore, the native setter may have run before the
+    // hook was installed. Recover the live slot, never a global cached view.
+    SEL selector = NSSelectorFromString(@"customTitleView");
+    if ([header respondsToSelector:selector]) {
+        id current = ((id (*)(id, SEL))objc_msgSend)(header, selector);
+        if ([current isKindOfClass:UIView.class]) return current;
+    }
+    Ivar ivar = class_getInstanceVariable(DTHeaderClass, "_customTitleView");
+    const char *encoding = ivar ? ivar_getTypeEncoding(ivar) : NULL;
+    if (encoding && encoding[0] == '@') {
+        id current = object_getIvar(header, ivar);
+        if ([current isKindOfClass:UIView.class]) return current;
+    }
+    return objc_getAssociatedObject(header, &DTCustomTitleKey);
+}
+
 static BOOL DTInCustomTitle(UIView *view, UIView *header) {
-    UIView *slot = objc_getAssociatedObject(header, &DTCustomTitleKey);
+    UIView *slot = DTLiveCustomTitle(header);
+    if (!slot) return NO;
     for (UIView *node = view; node && node != header; node = node.superview)
         if (node == slot) return YES;
     return NO;
@@ -107,7 +127,7 @@ static BOOL DTMatchesAnonymousTitle(UIImage *image) {
     unsigned char rgba[width * height * 4] = {0};
     CGColorSpaceRef colors = CGColorSpaceCreateDeviceRGB();
     CGContextRef context = CGBitmapContextCreate(rgba, width, height, 8, width * 4, colors,
-        kCGImageAlphaPremultipliedLast | kCGBitmapByteOrder32Big);
+        (CGBitmapInfo)kCGImageAlphaPremultipliedLast | kCGBitmapByteOrder32Big);
     CGColorSpaceRelease(colors);
     if (!context) return NO;
     CGContextDrawImage(context, CGRectMake(0, 0, width, height), source);
@@ -211,26 +231,39 @@ static IMP DTSwap(Class cls, SEL selector, IMP replacement) {
     return original;
 }
 
+static void DTInstallOnMain(void) {
+    if (DTHeaderClass) return;
+    Class header = NSClassFromString(@"YTHeaderView");
+    if (!header || ![header isSubclassOfClass:UIView.class]) return;
+    DTHeaderClass = header;
+    DTHeaders = [NSHashTable weakObjectsHashTable];
+    Class imageMeta = object_getClass(UIImage.class);
+    DTOriginalNamedImage = (UIImage *(*)(id, SEL, NSString *))DTSwap(imageMeta, @selector(imageNamed:), (IMP)DTNamedImage);
+    DTOriginalBundleImage = (UIImage *(*)(id, SEL, NSString *, NSBundle *, UITraitCollection *))DTSwap(
+        imageMeta, @selector(imageNamed:inBundle:compatibleWithTraitCollection:), (IMP)DTBundleImage);
+    DTOriginalSetImage = (void (*)(UIImageView *, SEL, UIImage *))DTSwap(UIImageView.class, @selector(setImage:), (IMP)DTSetImage);
+    if (!DTOriginalSetImage) return;
+    DTOriginalLayout = (void (*)(UIView *, SEL))DTSwap(DTHeaderClass, @selector(layoutSubviews), (IMP)DTLayout);
+    DTOriginalDidMove = (void (*)(UIView *, SEL))DTSwap(DTHeaderClass, @selector(didMoveToWindow), (IMP)DTDidMove);
+    DTOriginalSetCustomTitle = (void (*)(UIView *, SEL, UIView *))DTSwap(
+        DTHeaderClass, NSSelectorFromString(@"setCustomTitleView:"), (IMP)DTSetCustomTitle);
+    DTOriginalSetTitle = (void (*)(UIView *, SEL, NSString *))DTSwap(
+        DTHeaderClass, NSSelectorFromString(@"setTitle:"), (IMP)DTSetTitle);
+#if TARGET_OS_SIMULATOR
+    NSLog(@"HartzTube fixture hooks: native slot=%d text=%d", DTOriginalSetCustomTitle != NULL, DTOriginalSetTitle != NULL);
+#endif
+}
+
 __attribute__((constructor))
 static void DTInstall(void) {
+    // Do not miss synchronous header setup on subsequent launches. If the
+    // host's framework is not loaded yet, retry on the main queue/activation.
+    if (NSThread.isMainThread) DTInstallOnMain();
     dispatch_async(dispatch_get_main_queue(), ^{
-        DTHeaderClass = NSClassFromString(@"YTHeaderView");
-        if (!DTHeaderClass || ![DTHeaderClass isSubclassOfClass:UIView.class]) return;
-        DTHeaders = [NSHashTable weakObjectsHashTable];
-        Class imageMeta = object_getClass(UIImage.class);
-        DTOriginalNamedImage = (UIImage *(*)(id, SEL, NSString *))DTSwap(imageMeta, @selector(imageNamed:), (IMP)DTNamedImage);
-        DTOriginalBundleImage = (UIImage *(*)(id, SEL, NSString *, NSBundle *, UITraitCollection *))DTSwap(
-            imageMeta, @selector(imageNamed:inBundle:compatibleWithTraitCollection:), (IMP)DTBundleImage);
-        DTOriginalSetImage = (void (*)(UIImageView *, SEL, UIImage *))DTSwap(UIImageView.class, @selector(setImage:), (IMP)DTSetImage);
-        if (!DTOriginalSetImage) return;
-        DTOriginalLayout = (void (*)(UIView *, SEL))DTSwap(DTHeaderClass, @selector(layoutSubviews), (IMP)DTLayout);
-        DTOriginalDidMove = (void (*)(UIView *, SEL))DTSwap(DTHeaderClass, @selector(didMoveToWindow), (IMP)DTDidMove);
-        DTOriginalSetCustomTitle = (void (*)(UIView *, SEL, UIView *))DTSwap(
-            DTHeaderClass, NSSelectorFromString(@"setCustomTitleView:"), (IMP)DTSetCustomTitle);
-        DTOriginalSetTitle = (void (*)(UIView *, SEL, NSString *))DTSwap(
-            DTHeaderClass, NSSelectorFromString(@"setTitle:"), (IMP)DTSetTitle);
+        DTInstallOnMain();
         [NSNotificationCenter.defaultCenter addObserverForName:UIApplicationDidBecomeActiveNotification
             object:nil queue:NSOperationQueue.mainQueue usingBlock:^(__unused NSNotification *note) {
+                DTInstallOnMain();
                 for (UIView *header in DTHeaders.allObjects)
                     if (header.window) DTUpdateHeader(header, header);
             }];
